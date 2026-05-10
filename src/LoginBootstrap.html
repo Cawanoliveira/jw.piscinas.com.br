@@ -25,6 +25,14 @@
   JW.chatTypingTimers = {};
   JW.audioRecorder = null;
   JW.audioChunks = [];
+  JW.audioRecordingStream = null;
+  JW.audioRecordingStartedAt = 0;
+  JW.audioRecordingTimer = null;
+  JW.audioRecordingContext = "";
+  JW.audioRecordingLocked = false;
+  JW.audioRecordingPointerId = null;
+  JW.audioRecordingStartX = 0;
+  JW.pwaPopupMostrado = false;
 
   JW.escapeHTML = function(valor) {
     if (valor === null || valor === undefined) return "";
@@ -72,6 +80,7 @@
       event.preventDefault();
       JW.deferredInstallPrompt = event;
       JW.atualizarBotoesInstalarPWA(true);
+      JW.mostrarPopupInstalarPWA(true);
     });
 
     window.addEventListener("appinstalled", function() {
@@ -82,6 +91,9 @@
 
     JW.criarManifestPWA();
     JW.registrarServiceWorkerPWA();
+    window.setTimeout(function() {
+      JW.mostrarPopupInstalarPWA(false);
+    }, 1200);
   };
 
   JW.atualizarBotoesInstalarPWA = function(mostrar) {
@@ -141,10 +153,31 @@
       JW.toast("Use a opcao Instalar app do navegador se o botao nativo ainda nao apareceu.", "info");
       return;
     }
+    JW.fecharModalSistema();
     JW.deferredInstallPrompt.prompt();
     await JW.deferredInstallPrompt.userChoice.catch(function() {});
     JW.deferredInstallPrompt = null;
     JW.atualizarBotoesInstalarPWA(false);
+  };
+
+  JW.isPWAStandalone = function() {
+    return window.matchMedia && window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone;
+  };
+
+  JW.mostrarPopupInstalarPWA = function(forcar) {
+    if (JW.isPWAStandalone()) return;
+    if (!forcar && JW.pwaPopupMostrado) return;
+    JW.pwaPopupMostrado = true;
+    var corpo = '<div class="pwa-install-callout">' +
+      JW.logoImgHtml("pwa-install-logo") +
+      '<div><strong>Instalar JW Piscinas</strong><p class="text-muted">Adicione o aplicativo na tela inicial do celular ou na area de trabalho para abrir mais rapido.</p></div>' +
+    '</div>' +
+    '<p class="text-muted" style="margin-top:.75rem;">Se o navegador ainda nao liberar o botao automatico, use a opcao de instalar app no menu do navegador.</p>';
+    JW.abrirModalSistema(
+      "Instalar aplicativo",
+      corpo,
+      '<div class="modal-actions"><button class="btn btn-primary" onclick="JW.instalarPWA()"><i class="fas fa-download"></i> Instalar</button><button class="btn btn-secondary" onclick="JW.fecharModalSistema()">Agora nao</button></div>'
+    );
   };
 
   JW.formatarMoeda = function(valor) {
@@ -390,7 +423,7 @@
       btn.dataset.originalText = btn.innerHTML;
       btn.disabled = true;
       btn.classList.add("btn-login-loading");
-      btn.innerHTML = '<span class="mini-spinner"></span> Entrando no sistema...';
+      btn.innerHTML = 'Entrando...';
     } else {
       btn.disabled = false;
       btn.classList.remove("btn-login-loading");
@@ -1264,12 +1297,12 @@
     var c = await JW.chamarGoogleScript("getCentralAdminV3");
     var orcamentos = (c && c.orcamentosPendentes) || [];
     var compras = (c && c.comprasPendentes) || [];
-    var html = '<section class="collapsible-section section-orcamentos" id="secOrcamentosPendentes">' +
-      '<button class="collapsible-header" onclick="JW.toggleSection(' + JW.attrJs("secOrcamentosPendentes") + ')"><span><i class="fas fa-file-invoice-dollar"></i> Orcamentos pendentes</span><strong>' + orcamentos.length + '</strong><i class="fas fa-chevron-up"></i></button>' +
+    var html = '<section class="collapsible-section section-orcamentos collapsed" id="secOrcamentosPendentes">' +
+      '<button class="collapsible-header" onclick="JW.toggleSection(' + JW.attrJs("secOrcamentosPendentes") + ')"><span><i class="fas fa-file-invoice-dollar"></i> Orcamentos pendentes</span><strong>' + orcamentos.length + '</strong><i class="fas fa-chevron-down"></i></button>' +
       '<div class="collapsible-content">' + JW.renderOrcamentosAdmin(orcamentos) + '</div>' +
     '</section>' +
-    '<section class="collapsible-section section-compras" id="secComprasPendentes">' +
-      '<button class="collapsible-header" onclick="JW.toggleSection(' + JW.attrJs("secComprasPendentes") + ')"><span><i class="fas fa-shopping-cart"></i> Compras pendentes</span><strong>' + compras.length + '</strong><i class="fas fa-chevron-up"></i></button>' +
+    '<section class="collapsible-section section-compras collapsed" id="secComprasPendentes">' +
+      '<button class="collapsible-header" onclick="JW.toggleSection(' + JW.attrJs("secComprasPendentes") + ')"><span><i class="fas fa-shopping-cart"></i> Compras pendentes</span><strong>' + compras.length + '</strong><i class="fas fa-chevron-down"></i></button>' +
       '<div class="collapsible-content">' + JW.renderComprasAdmin(compras) + '</div>' +
     '</section>';
     if (c && c.erros && c.erros.length) html += '<div class="alert alert-error">' + JW.escapeHTML(c.erros.join(" | ")) + '</div>';
@@ -1579,7 +1612,6 @@
       return;
     }
 
-    var usarFirebaseChat = JW.iniciarFirebaseChat();
     var produtos = await JW.chamarGoogleScript("getProdutos");
     JW.produtosCache = produtos || [];
     var notif = await JW.chamarGoogleScript("getAllNotificacoesV3");
@@ -1587,9 +1619,6 @@
     var telefonesResp = await JW.chamarGoogleScript("listarTelefonesAutorizados").catch(function(error) {
       return { success: false, message: error.message || error, telefones: [] };
     });
-    var conversasResp = usarFirebaseChat ? { conversas: [] } : await JW.chamarGoogleScript("getConversasAdminV3");
-    var conversas = conversasResp && conversasResp.conversas ? conversasResp.conversas : [];
-    JW.conversasAdminCache = conversas;
     var options = '<option value="">Sem item vinculado</option>';
     for (var i = 0; i < JW.produtosCache.length; i++) {
       options += '<option value="' + JW.escapeAttr(JW.produtosCache[i].id) + '">' + JW.escapeHTML(JW.produtosCache[i].nome) + '</option>';
@@ -1599,7 +1628,6 @@
       '<div class="communication-tabs">' +
         '<button class="communication-tab active" data-section="notificacoes" onclick="JW.abrirSecaoComunicacao(' + JW.attrJs("notificacoes") + ')"><i class="fas fa-paper-plane"></i> Notificacoes</button>' +
         '<button class="communication-tab" data-section="telefones" onclick="JW.abrirSecaoComunicacao(' + JW.attrJs("telefones") + ')"><i class="fas fa-phone"></i> Telefones autorizados</button>' +
-        '<button class="communication-tab" data-section="chat" onclick="JW.abrirSecaoComunicacao(' + JW.attrJs("chat") + ')"><i class="fas fa-comments"></i> Chat</button>' +
       '</div>' +
       '<section class="communication-section active" data-section="notificacoes">' +
         '<div class="admin-communication-grid">' +
@@ -1617,18 +1645,8 @@
       '</section>' +
       '<section class="communication-section" data-section="telefones">' +
         JW.renderTelefonesAutorizadosAdmin(telefonesResp) +
-      '</section>' +
-      '<section class="communication-section" data-section="chat">' +
-        '<div class="admin-whatsapp-layout">' +
-          '<div class="admin-chat-panel" id="adminChatPanel">' + JW.renderAdminChatVazio() + '</div>' +
-          '<aside class="admin-chat-list-panel">' +
-            '<div class="admin-chat-toolbar"><input id="adminChatSearch" class="admin-chat-search" placeholder="Pesquisar conversas" oninput="JW.filtrarConversasAdmin(this.value)"></div>' +
-            '<div id="adminConversasFirebase" class="admin-chat-list">' + (usarFirebaseChat ? '<p class="text-muted" style="padding:1rem;">Conectando ao Firebase...</p>' : JW.renderConversasAdmin(conversas)) + '</div>' +
-          '</aside>' +
-        '</div>' +
       '</section>'
     );
-    if (usarFirebaseChat) JW.observarConversasAdminFirebase("adminConversasFirebase");
   };
 
   JW.carregarAdmin = JW.carregarMensagensDiretas;
@@ -1824,7 +1842,7 @@
       var hist = document.getElementById(containerId);
       if (!hist) return;
       hist.innerHTML = JW.renderMensagensChat(JW.mensagensFirebaseArray(snapshot.val()));
-      hist.scrollTop = hist.scrollHeight;
+      JW.scrollChatParaFinal(containerId);
     }, function(error) {
       var hist = document.getElementById(containerId);
       if (hist) hist.innerHTML = '<p class="text-muted">Nao foi possivel carregar a conversa em tempo real.</p>';
@@ -1833,6 +1851,13 @@
     var campoLeitura = JW.isAdmin() ? "naoLidasAdmin" : "naoLidasCliente";
     JW.firebaseChat.db.ref("jwChat/conversations/" + id + "/" + campoLeitura).set(0).catch(function() {});
     return true;
+  };
+
+  JW.scrollChatParaFinal = function(containerId) {
+    window.requestAnimationFrame(function() {
+      var hist = document.getElementById(containerId);
+      if (hist) hist.scrollTop = hist.scrollHeight;
+    });
   };
 
   JW.observarBadgeClienteFirebase = function() {
@@ -1855,8 +1880,10 @@
     var mensagem = String(dados.mensagem || "").trim();
     var tipoMensagem = dados.tipo || "texto";
     var audioDataUrl = dados.audioDataUrl || "";
-    if (!mensagem && tipoMensagem !== "audio") throw new Error("Digite uma mensagem.");
+    var imagemDataUrl = dados.imagemDataUrl || "";
+    if (!mensagem && tipoMensagem !== "audio" && tipoMensagem !== "imagem") throw new Error("Digite uma mensagem.");
     if (tipoMensagem === "audio" && !audioDataUrl) throw new Error("Audio nao encontrado.");
+    if (tipoMensagem === "imagem" && !imagemDataUrl) throw new Error("Imagem nao encontrada.");
     var remetenteTipo = dados.remetenteTipo || "Cliente";
     var clienteEmail = String(remetenteTipo === "Administrador" ? dados.clienteEmail : dados.email || "").trim().toLowerCase();
     if (!clienteEmail) throw new Error("Cliente nao identificado.");
@@ -1880,14 +1907,18 @@
       mensagem: mensagem,
       tipo: tipoMensagem,
       audioDataUrl: audioDataUrl,
+      imagemDataUrl: imagemDataUrl,
       mimeType: dados.mimeType || "",
       duracao: dados.duracao || ""
     };
+    var ultimaMensagem = mensagem;
+    if (tipoMensagem === "audio") ultimaMensagem = "Audio";
+    if (tipoMensagem === "imagem") ultimaMensagem = "Imagem";
     var updates = {};
     updates["jwChat/messages/" + conversaId + "/" + novaMensagemRef.key] = item;
     updates["jwChat/conversations/" + conversaId + "/clienteEmail"] = clienteEmail;
     updates["jwChat/conversations/" + conversaId + "/clienteNome"] = clienteNome;
-    updates["jwChat/conversations/" + conversaId + "/ultimaMensagem"] = tipoMensagem === "audio" ? "Audio" : mensagem;
+    updates["jwChat/conversations/" + conversaId + "/ultimaMensagem"] = ultimaMensagem;
     updates["jwChat/conversations/" + conversaId + "/ultimaData"] = JW.dataHoraFirebase(agora);
     updates["jwChat/conversations/" + conversaId + "/ultimaTimestamp"] = firebase.database.ServerValue.TIMESTAMP;
     await root.update(updates);
@@ -1907,6 +1938,21 @@
       ativo: !!ativo,
       nome: JW.usuarioLogado.usuario || JW.usuarioLogado.email || "",
       tipo: JW.isAdmin() ? "Administrador" : "Cliente",
+      modo: "texto",
+      timestamp: firebase.database.ServerValue.TIMESTAMP
+    }).catch(function() {});
+  };
+
+  JW.setRecordingFirebase = function(clienteEmail, ativo) {
+    if (!JW.iniciarFirebaseChat() || !clienteEmail || !JW.usuarioLogado) return;
+    var conversaId = JW.chatKeyFirebase(clienteEmail);
+    var chave = JW.isAdmin() ? "admin" : "cliente";
+    var ref = JW.firebaseChat.db.ref("jwChat/typing/" + conversaId + "/" + chave);
+    ref.set({
+      ativo: !!ativo,
+      nome: JW.usuarioLogado.usuario || JW.usuarioLogado.email || "",
+      tipo: JW.isAdmin() ? "Administrador" : "Cliente",
+      modo: "audio",
       timestamp: firebase.database.ServerValue.TIMESTAMP
     }).catch(function() {});
   };
@@ -1933,7 +1979,11 @@
       if (!el) return;
       var valor = snapshot.val() || {};
       var recente = valor.timestamp ? (Date.now() - parseInt(valor.timestamp, 10) < 5000) : true;
-      el.textContent = valor.ativo && recente ? ((valor.nome || "Usuario") + " esta digitando...") : "";
+      if (!valor.ativo || !recente) {
+        el.textContent = "";
+        return;
+      }
+      el.textContent = (valor.nome || "Usuario") + (valor.modo === "audio" ? " esta gravando audio..." : " esta digitando...");
     });
     return true;
   };
@@ -1948,8 +1998,8 @@
   };
 
   JW.renderAdminChatVazio = function() {
-    return '<div class="chat-panel-header">' + JW.logoImgHtml("chat-panel-logo") + '<div><strong>JW Piscinas</strong><div style="font-size:.85rem;opacity:.78;">Selecione uma conversa</div></div></div>' +
-      '<div class="chat-panel-body"><div class="chat-history"><p class="text-muted">As mensagens aparecem aqui no mesmo modelo do WhatsApp.</p></div></div>';
+    return '<div class="chat-panel-header">' + JW.logoImgHtml("chat-panel-logo") + '<div><strong>JW Piscinas</strong><div style="font-size:.85rem;opacity:.78;">Atendimento</div></div></div>' +
+      '<div class="chat-panel-body"><div class="chat-history chat-empty-state"></div></div>';
   };
 
   JW.renderAdminChatPainel = function(clienteEmail, clienteNome, mensagens) {
@@ -1957,12 +2007,34 @@
       '<div class="chat-panel-body">' +
         '<div class="chat-history" id="chatHistoryAdmin">' + JW.renderMensagensChat(mensagens || []) + '</div>' +
         '<div class="chat-typing-indicator" id="chatTypingAdmin"></div>' +
-        '<div class="chat-compose-bar">' +
-          '<button class="btn btn-secondary" type="button" onclick="JW.toggleGravacaoAudioChat(' + JW.attrJs("admin") + ')" title="Gravar audio"><i class="fas fa-microphone"></i></button>' +
-          '<textarea id="chatMensagemAdmin" class="form-input" rows="2" placeholder="Responder ao cliente"></textarea>' +
-          '<button class="btn btn-primary" onclick="JW.enviarMensagemAdmin()"><i class="fas fa-paper-plane"></i></button>' +
-        '</div>' +
+        JW.renderChatCompose("admin", "chatMensagemAdmin", "Responder ao cliente") +
       '</div>';
+  };
+
+  JW.renderChatCompose = function(contexto, inputId, placeholder) {
+    var fileId = "chatImagem" + contexto;
+    var emojiId = "chatEmoji" + contexto;
+    var recordingId = "chatRecording" + contexto;
+    var tempoId = "chatRecordingTempo" + contexto;
+    var enviar = contexto === "admin" ? "JW.enviarMensagemAdmin()" : "JW.enviarMensagemChatCliente()";
+    return '<div class="chat-compose-wrap">' +
+      '<div class="chat-recording-bar d-none" id="' + recordingId + '">' +
+        '<span class="recording-dot"></span><strong>Gravando</strong><span id="' + tempoId + '">0s</span><small>Arraste para a esquerda para travar</small>' +
+      '</div>' +
+      '<div class="chat-emoji-picker d-none" id="' + emojiId + '">' +
+        ["😀","😁","😂","😊","😍","👍","🙏","💧","🏊","✅","📷","🎧"].map(function(emoji) {
+          return '<button type="button" onclick="JW.inserirEmojiChat(' + JW.attrJs(inputId) + ', ' + JW.attrJs(emoji) + ')">' + emoji + '</button>';
+        }).join("") +
+      '</div>' +
+      '<div class="chat-compose-bar">' +
+        '<button class="btn btn-secondary" type="button" onclick="JW.toggleEmojiPicker(' + JW.attrJs(emojiId) + ')" title="Emojis"><i class="fas fa-face-smile"></i></button>' +
+        '<button class="btn btn-secondary" type="button" onclick="document.getElementById(' + JW.attrJs(fileId) + ').click()" title="Enviar imagem"><i class="fas fa-image"></i></button>' +
+        '<input id="' + fileId + '" class="d-none" type="file" accept="image/*" onchange="JW.enviarImagemChat(' + JW.attrJs(contexto) + ', this)">' +
+        '<textarea id="' + inputId + '" class="form-input" rows="2" placeholder="' + JW.escapeAttr(placeholder || "Digite sua mensagem") + '"></textarea>' +
+        '<button class="btn btn-secondary chat-mic-btn" type="button" data-contexto="' + JW.escapeAttr(contexto) + '" onpointerdown="JW.iniciarGravacaoPress(event, ' + JW.attrJs(contexto) + ')" onpointermove="JW.moverGravacaoPress(event)" onpointerup="JW.finalizarGravacaoPress(event)" onpointercancel="JW.finalizarGravacaoPress(event)" title="Segure para gravar audio"><i class="fas fa-microphone"></i></button>' +
+        '<button class="btn btn-primary" type="button" onclick="' + enviar + '"><i class="fas fa-paper-plane"></i></button>' +
+      '</div>' +
+    '</div>';
   };
 
   JW.filtrarConversasAdmin = function(valor) {
@@ -1982,7 +2054,7 @@
       var naoLidas = parseInt(c.naoLidasAdmin, 10) || 0;
       html += '<button class="admin-chat-contact ' + (naoLidas ? "unread" : "") + ' ' + (String(JW.chatClienteAtual || "") === String(c.clienteEmail || "") ? "active" : "") + '" onclick="JW.abrirConversaAdmin(' + JW.attrJs(c.clienteEmail) + ', ' + JW.attrJs(c.clienteNome || "") + ')">' +
         '<div><strong>' + JW.escapeHTML(c.clienteNome || c.clienteEmail) + '</strong><div class="text-muted">' + JW.escapeHTML(c.ultimaData || "") + '</div><div>' + JW.escapeHTML(c.ultimaMensagem || "") + '</div></div>' +
-        (naoLidas ? '<span class="chat-unread-pill">' + (naoLidas > 9 ? "9+" : naoLidas) + '</span>' : '<i class="fas fa-chevron-left text-muted"></i>') +
+        (naoLidas ? '<span class="chat-unread-pill">' + (naoLidas > 9 ? "9+" : naoLidas) + '</span>' : '<i class="fas fa-chevron-right text-muted"></i>') +
       '</button>';
     }
     return html || '<p class="text-muted" style="padding:1rem;">Nenhuma conversa encontrada.</p>';
@@ -1992,8 +2064,9 @@
     JW.chatClienteAtual = clienteEmail;
     var painel = document.getElementById("adminChatPanel");
     if (!painel) {
-      JW.abrirTab("comunicacao");
-      return;
+      await JW.abrirChatAdminFlutuante();
+      painel = document.getElementById("adminChatPanel");
+      if (!painel) return;
     }
     if (JW.iniciarFirebaseChat()) {
       painel.innerHTML = JW.renderAdminChatPainel(clienteEmail, clienteNome || clienteEmail, []);
@@ -2012,6 +2085,7 @@
       JW.esconderLoading();
       painel.innerHTML = JW.renderAdminChatPainel(clienteEmail, clienteNome || clienteEmail, (conversa && conversa.mensagens) || []);
       JW.bindTypingInput("chatMensagemAdmin", clienteEmail);
+      JW.scrollChatParaFinal("chatHistoryAdmin");
     } catch (error) {
       JW.esconderLoading();
       JW.toast("Erro ao abrir conversa: " + (error.message || error), "error");
@@ -2060,6 +2134,7 @@
       var hist = document.getElementById("chatHistoryAdmin");
       if (campo) campo.value = "";
       if (hist) hist.innerHTML = JW.renderMensagensChat((conversa && conversa.mensagens) || []);
+      JW.scrollChatParaFinal("chatHistoryAdmin");
       JW.toast("Resposta enviada.", "success");
       JW.carregarBadgeMensagensAdmin();
     } catch (error) {
@@ -2102,10 +2177,10 @@
 
   JW.renderHistoricoNotificacoes = function(lista) {
     if (!lista || !lista.length) return '<p class="text-muted">Nenhuma notificacao enviada.</p>';
-    var html = '<div class="list">';
+    var html = '<div class="list notification-history-list">';
     for (var i = 0; i < lista.length; i++) {
       var n = lista[i];
-      html += '<div class="list-item"><div><strong>' + JW.escapeHTML(n.titulo || "") + '</strong><div class="text-muted">' + JW.escapeHTML(n.dataEnvio || "") + ' | ' + JW.escapeHTML(n.destinatarios || "") + '</div><div>' + JW.escapeHTML(n.mensagem || "") + '</div></div><div style="display:flex;gap:.5rem;align-items:center;"><span class="badge badge-info">' + JW.escapeHTML(n.tipo || "info") + '</span><button class="btn btn-danger btn-sm" onclick="JW.excluirNotificacaoAdmin(' + JW.attrJs(n.id) + ')">Cancelar</button></div></div>';
+      html += '<div class="list-item notification-history-item"><div class="notification-history-copy"><strong>' + JW.escapeHTML(n.titulo || "") + '</strong><div class="text-muted">' + JW.escapeHTML(n.dataEnvio || "") + ' | ' + JW.escapeHTML(n.destinatarios || "") + '</div><div>' + JW.escapeHTML(n.mensagem || "") + '</div></div><div class="notification-history-actions"><span class="badge badge-info">' + JW.escapeHTML(n.tipo || "info") + '</span><button class="btn btn-danger btn-sm" onclick="JW.excluirNotificacaoAdmin(' + JW.attrJs(n.id) + ')">Cancelar</button></div></div>';
     }
     return html + '</div>';
   };
@@ -2333,9 +2408,12 @@
     for (var i = 0; i < mensagens.length; i++) {
       var m = mensagens[i];
       var minha = JW.usuarioLogado && m.remetenteEmail === JW.usuarioLogado.email;
-      var conteudo = m.tipo === "audio" && m.audioDataUrl
-        ? '<p><i class="fas fa-microphone"></i> Audio</p><audio class="chat-audio-message" controls src="' + JW.escapeAttr(m.audioDataUrl) + '"></audio>'
-        : '<p>' + JW.escapeHTML(m.mensagem || "") + '</p>';
+      var conteudo = '<p>' + JW.escapeHTML(m.mensagem || "") + '</p>';
+      if (m.tipo === "audio" && m.audioDataUrl) {
+        conteudo = '<p><i class="fas fa-microphone"></i> Audio</p><audio class="chat-audio-message" controls src="' + JW.escapeAttr(m.audioDataUrl) + '"></audio>';
+      } else if (m.tipo === "imagem" && m.imagemDataUrl) {
+        conteudo = '<img class="chat-image-message" src="' + JW.escapeAttr(m.imagemDataUrl) + '" alt="Imagem enviada">' + (m.mensagem ? '<p>' + JW.escapeHTML(m.mensagem) + '</p>' : '');
+      }
       html += '<div class="chat-message ' + (minha ? "mine" : "theirs") + '"><strong>' + JW.escapeHTML(m.remetenteNome || m.remetenteTipo || "") + '</strong>' + conteudo + '<span>' + JW.escapeHTML(m.dataHora || "") + '</span></div>';
     }
     return html;
@@ -2369,11 +2447,7 @@
       '<div class="chat-panel-body">' +
         '<div class="chat-history" id="chatHistoryCliente"><p class="text-muted">Carregando conversa...</p></div>' +
         '<div class="chat-typing-indicator" id="chatTypingCliente"></div>' +
-        '<div class="chat-compose-bar">' +
-          '<button class="btn btn-secondary" type="button" onclick="JW.toggleGravacaoAudioChat(' + JW.attrJs("cliente") + ')" title="Gravar audio"><i class="fas fa-microphone"></i></button>' +
-          '<textarea id="chatMensagemCliente" class="form-input" rows="2" placeholder="Digite sua mensagem"></textarea>' +
-          '<button class="btn btn-primary" onclick="JW.enviarMensagemChatCliente()"><i class="fas fa-paper-plane"></i></button>' +
-        '</div>' +
+        JW.renderChatCompose("cliente", "chatMensagemCliente", "Digite sua mensagem") +
       '</div>' +
     '</div>';
   };
@@ -2400,11 +2474,22 @@
     widget.className = "support-chat-widget";
     var admin = JW.isAdmin();
     widget.innerHTML =
-      '<button class="support-chat-button" id="supportChatButton" onclick="' + (admin ? 'JW.abrirTab(' + JW.attrJs("comunicacao") + ')' : 'JW.abrirTab(' + JW.attrJs("chat") + ')') + '" title="' + (admin ? 'Mensagens de clientes' : 'Falar com a equipe JW Piscinas') + '"><i class="fas fa-comments"></i><span id="supportChatBadge" class="support-chat-badge d-none">1</span></button>';
+      '<div class="support-chat-window" id="supportChatWindow"></div>' +
+      '<button class="support-chat-button" id="supportChatButton" onclick="JW.toggleChatFlutuante()" title="' + (admin ? 'Mensagens de clientes' : 'Falar com a equipe JW Piscinas') + '"><i class="fas fa-comments"></i><span id="supportChatBadge" class="support-chat-badge d-none">1</span></button>';
     document.body.appendChild(widget);
     JW.habilitarArrasteChat(widget);
     if (admin) JW.carregarBadgeMensagensAdmin();
     else JW.atualizarBadgeChat();
+  };
+
+  JW.toggleChatFlutuante = function() {
+    var widget = document.getElementById("supportChatWidget");
+    if (widget && widget.classList.contains("open")) {
+      widget.classList.remove("open");
+      return;
+    }
+    if (JW.isAdmin()) JW.abrirChatAdminFlutuante();
+    else JW.abrirChatCliente();
   };
 
   JW.habilitarArrasteChat = function(widget) {
@@ -2456,29 +2541,43 @@
   JW.abrirChatAdminFlutuante = async function() {
     JW.renderChatWidget();
     var widget = document.getElementById("supportChatWidget");
-    var hist = document.getElementById("chatHistoryAdminFloat");
+    var janela = document.getElementById("supportChatWindow");
     if (widget) widget.classList.add("open");
-    if (!hist) return;
-    if (JW.observarConversasAdminFirebase("chatHistoryAdminFloat")) {
-      hist.innerHTML = '<p class="text-muted">Conectando ao Firebase...</p>';
+    if (!janela) return;
+    if (!document.getElementById("adminChatPanel")) {
+      janela.innerHTML = '<div class="admin-whatsapp-layout floating-chat-layout">' +
+        '<aside class="admin-chat-list-panel">' +
+          '<div class="admin-chat-toolbar"><input id="adminChatSearch" class="admin-chat-search" placeholder="Pesquisar conversas" oninput="JW.filtrarConversasAdmin(this.value)"></div>' +
+          '<div id="adminConversasFirebase" class="admin-chat-list"><p class="text-muted" style="padding:1rem;">Conectando ao Firebase...</p></div>' +
+        '</aside>' +
+        '<div class="admin-chat-panel" id="adminChatPanel">' + JW.renderAdminChatVazio() + '</div>' +
+      '</div>';
+    }
+    if (JW.observarConversasAdminFirebase("adminConversasFirebase")) {
       return;
     }
-    hist.innerHTML = '<p class="text-muted">Carregando conversas...</p>';
+    var lista = document.getElementById("adminConversasFirebase");
+    if (lista) lista.innerHTML = '<p class="text-muted" style="padding:1rem;">Carregando conversas...</p>';
     try {
       var conversasResp = await JW.chamarGoogleScript("getConversasAdminV3");
       var conversas = conversasResp && conversasResp.conversas ? conversasResp.conversas : [];
-      hist.innerHTML = JW.renderConversasAdmin(conversas);
+      JW.conversasAdminCache = conversas;
+      if (lista) lista.innerHTML = JW.renderConversasAdmin(conversas);
       JW.carregarBadgeMensagensAdmin();
     } catch (error) {
-      hist.innerHTML = '<p class="text-muted">Nao foi possivel carregar as conversas.</p>';
+      if (lista) lista.innerHTML = '<p class="text-muted" style="padding:1rem;">Nao foi possivel carregar as conversas.</p>';
     }
   };
 
   JW.abrirChatCliente = async function() {
-    var hist = document.getElementById("chatHistoryCliente");
     if (!JW.usuarioLogado) return;
+    JW.renderChatWidget();
+    var widget = document.getElementById("supportChatWidget");
+    var janela = document.getElementById("supportChatWindow");
+    if (widget) widget.classList.add("open");
+    if (janela && !document.getElementById("chatHistoryCliente")) janela.innerHTML = JW.renderChatClientePainel();
+    var hist = document.getElementById("chatHistoryCliente");
     if (!hist) {
-      JW.abrirTab("chat");
       return;
     }
     if (JW.iniciarFirebaseChat()) {
@@ -2492,7 +2591,7 @@
     try {
       var conversa = await JW.chamarGoogleScript("getMensagensConversaV3", JW.usuarioLogado.email);
       hist.innerHTML = JW.renderMensagensChat((conversa && conversa.mensagens) || []);
-      hist.scrollTop = hist.scrollHeight;
+      JW.scrollChatParaFinal("chatHistoryCliente");
       for (var i = 0; i < JW.notificacoes.length; i++) {
         var n = JW.notificacoes[i] || {};
         if (!n.lida && String(n.acao || "").indexOf("chat:") === 0) {
@@ -2508,7 +2607,8 @@
   };
 
   JW.fecharChatCliente = function() {
-    JW.abrirTab(JW.isAdmin() ? "comunicacao" : "inicio");
+    var widget = document.getElementById("supportChatWidget");
+    if (widget) widget.classList.remove("open");
   };
 
   JW.enviarMensagemChatCliente = async function() {
@@ -2548,7 +2648,7 @@
       var conversa = await JW.chamarGoogleScript("getMensagensConversaV3", JW.usuarioLogado.email);
       if (campo) campo.value = "";
       if (hist) hist.innerHTML = JW.renderMensagensChat((conversa && conversa.mensagens) || []);
-      if (hist) hist.scrollTop = hist.scrollHeight;
+      JW.scrollChatParaFinal("chatHistoryCliente");
       JW.toast(resultado && resultado.message ? resultado.message : "Mensagem enviada.", resultado && resultado.success ? "success" : "error");
     } catch (error) {
       JW.toast("Erro ao enviar mensagem: " + (error.message || error), "error");
@@ -2557,9 +2657,112 @@
     }
   };
 
-  JW.toggleGravacaoAudioChat = async function(contexto) {
+  JW.toggleEmojiPicker = function(id) {
+    var el = document.getElementById(id);
+    if (el) el.classList.toggle("d-none");
+  };
+
+  JW.inserirEmojiChat = function(inputId, emoji) {
+    var campo = document.getElementById(inputId);
+    if (!campo) return;
+    var inicio = campo.selectionStart || campo.value.length;
+    var fim = campo.selectionEnd || campo.value.length;
+    campo.value = campo.value.slice(0, inicio) + emoji + campo.value.slice(fim);
+    campo.focus();
+    campo.selectionStart = campo.selectionEnd = inicio + emoji.length;
+    campo.dispatchEvent(new Event("input"));
+  };
+
+  JW.enviarImagemChat = function(contexto, input) {
+    var arquivo = input && input.files && input.files[0];
+    if (!arquivo) return;
+    if (!JW.iniciarFirebaseChat()) {
+      JW.toast("Imagem no chat depende do Firebase em tempo real.", "error");
+      input.value = "";
+      return;
+    }
+    if (!/^image\//.test(arquivo.type || "")) {
+      JW.toast("Selecione uma imagem.", "error");
+      input.value = "";
+      return;
+    }
+    if (arquivo.size > 900000) {
+      JW.toast("Imagem muito grande. Envie uma imagem menor.", "error");
+      input.value = "";
+      return;
+    }
+    var reader = new FileReader();
+    reader.onload = async function() {
+      try {
+        var dadosBase = {
+          email: JW.usuarioLogado.email,
+          usuario: JW.usuarioLogado.usuario,
+          tipo: "imagem",
+          mensagem: "",
+          imagemDataUrl: reader.result,
+          mimeType: arquivo.type || "image/png"
+        };
+        if (contexto === "admin") {
+          if (!JW.chatClienteAtual) throw new Error("Abra uma conversa antes de enviar imagem.");
+          dadosBase.remetenteTipo = "Administrador";
+          dadosBase.clienteEmail = JW.chatClienteAtual;
+        } else {
+          dadosBase.remetenteTipo = JW.usuarioLogado.tipo || "Cliente";
+        }
+        await JW.enviarMensagemFirebase(dadosBase);
+        JW.toast("Imagem enviada.", "success");
+      } catch (error) {
+        JW.toast("Erro ao enviar imagem: " + (error.message || error), "error");
+      } finally {
+        input.value = "";
+      }
+    };
+    reader.readAsDataURL(arquivo);
+  };
+
+  JW.getClienteEmailChatContexto = function(contexto) {
+    return contexto === "admin" ? JW.chatClienteAtual : (JW.usuarioLogado && JW.usuarioLogado.email);
+  };
+
+  JW.iniciarGravacaoPress = function(event, contexto) {
+    if (event) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
     if (JW.audioRecorder && JW.audioRecorder.state === "recording") {
-      JW.audioRecorder.stop();
+      JW.pararGravacaoAudioChat();
+      return;
+    }
+    JW.audioRecordingPointerId = event ? event.pointerId : null;
+    JW.audioRecordingStartX = event ? event.clientX : 0;
+    JW.audioRecordingLocked = false;
+    if (event && event.currentTarget && event.currentTarget.setPointerCapture) {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    }
+    JW.iniciarGravacaoAudioChat(contexto);
+  };
+
+  JW.moverGravacaoPress = function(event) {
+    if (!JW.audioRecorder || JW.audioRecorder.state !== "recording") return;
+    if (JW.audioRecordingPointerId !== null && event.pointerId !== JW.audioRecordingPointerId) return;
+    if (JW.audioRecordingStartX - event.clientX > 70) {
+      JW.audioRecordingLocked = true;
+      JW.atualizarBarraGravacao();
+    }
+  };
+
+  JW.finalizarGravacaoPress = function(event) {
+    if (event) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+    if (!JW.audioRecorder || JW.audioRecorder.state !== "recording") return;
+    if (!JW.audioRecordingLocked) JW.pararGravacaoAudioChat();
+  };
+
+  JW.iniciarGravacaoAudioChat = async function(contexto) {
+    if (JW.audioRecorder && JW.audioRecorder.state === "recording") {
+      JW.pararGravacaoAudioChat();
       return;
     }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) {
@@ -2570,22 +2773,78 @@
       JW.toast("Audio no chat depende do Firebase em tempo real.", "error");
       return;
     }
+    var clienteEmail = JW.getClienteEmailChatContexto(contexto);
+    if (contexto === "admin" && !clienteEmail) {
+      JW.toast("Abra uma conversa antes de gravar audio.", "error");
+      return;
+    }
     try {
       var stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       JW.audioChunks = [];
-      JW.audioRecorder = new MediaRecorder(stream);
-      JW.audioRecorder.ondataavailable = function(event) {
+      JW.audioRecordingStream = stream;
+      JW.audioRecordingContext = contexto;
+      var recorder = new MediaRecorder(stream);
+      JW.audioRecorder = recorder;
+      recorder.ondataavailable = function(event) {
         if (event.data && event.data.size) JW.audioChunks.push(event.data);
       };
-      JW.audioRecorder.onstop = function() {
+      recorder.onstop = function() {
         stream.getTracks().forEach(function(track) { track.stop(); });
-        JW.enviarAudioGravadoChat(contexto, JW.audioRecorder.mimeType || "audio/webm");
+        JW.setRecordingFirebase(clienteEmail, false);
+        JW.esconderBarraGravacao();
+        JW.enviarAudioGravadoChat(contexto, recorder.mimeType || "audio/webm");
+        JW.audioRecorder = null;
+        JW.audioRecordingStream = null;
+        JW.audioRecordingPointerId = null;
       };
-      JW.audioRecorder.start();
-      JW.toast("Gravando audio. Toque no microfone novamente para enviar.", "info");
+      recorder.start();
+      JW.audioRecordingStartedAt = Date.now();
+      JW.setRecordingFirebase(clienteEmail, true);
+      JW.mostrarBarraGravacao(contexto);
     } catch (error) {
+      JW.setRecordingFirebase(clienteEmail, false);
+      JW.esconderBarraGravacao();
       JW.toast("Nao foi possivel acessar o microfone: " + (error.message || error), "error");
     }
+  };
+
+  JW.toggleGravacaoAudioChat = JW.iniciarGravacaoAudioChat;
+
+  JW.pararGravacaoAudioChat = function() {
+    if (JW.audioRecorder && JW.audioRecorder.state === "recording") {
+      JW.audioRecorder.stop();
+    }
+  };
+
+  JW.mostrarBarraGravacao = function(contexto) {
+    JW.atualizarBarraGravacao();
+    if (JW.audioRecordingTimer) window.clearInterval(JW.audioRecordingTimer);
+    JW.audioRecordingTimer = window.setInterval(JW.atualizarBarraGravacao, 500);
+  };
+
+  JW.atualizarBarraGravacao = function() {
+    var contexto = JW.audioRecordingContext || "cliente";
+    var barra = document.getElementById("chatRecording" + contexto);
+    var tempo = document.getElementById("chatRecordingTempo" + contexto);
+    var btn = document.querySelector('.chat-mic-btn[data-contexto="' + contexto + '"]');
+    if (barra) {
+      barra.classList.remove("d-none");
+      barra.classList.toggle("locked", !!JW.audioRecordingLocked);
+      var detalhe = barra.querySelector("small");
+      if (detalhe) detalhe.textContent = JW.audioRecordingLocked ? "Gravacao travada. Clique no microfone para enviar." : "Arraste para a esquerda para travar";
+    }
+    if (btn) btn.classList.add("recording");
+    if (tempo && JW.audioRecordingStartedAt) tempo.textContent = Math.max(0, Math.floor((Date.now() - JW.audioRecordingStartedAt) / 1000)) + "s";
+  };
+
+  JW.esconderBarraGravacao = function() {
+    if (JW.audioRecordingTimer) window.clearInterval(JW.audioRecordingTimer);
+    JW.audioRecordingTimer = null;
+    var barras = document.querySelectorAll(".chat-recording-bar");
+    for (var i = 0; i < barras.length; i++) barras[i].classList.add("d-none");
+    var botoes = document.querySelectorAll(".chat-mic-btn.recording");
+    for (var j = 0; j < botoes.length; j++) botoes[j].classList.remove("recording");
+    JW.audioRecordingLocked = false;
   };
 
   JW.enviarAudioGravadoChat = function(contexto, mimeType) {
@@ -2610,7 +2869,7 @@
           mimeType: mimeType || "audio/webm"
         };
         if (contexto === "admin") {
-          if (!JW.chatClienteAtual) throw new Error("Selecione uma conversa.");
+          if (!JW.chatClienteAtual) throw new Error("Abra uma conversa antes de enviar audio.");
           dadosBase.remetenteTipo = "Administrador";
           dadosBase.clienteEmail = JW.chatClienteAtual;
         } else {
